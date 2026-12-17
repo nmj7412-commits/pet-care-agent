@@ -1,0 +1,16 @@
+# API 키 및 환경 설정
+.env
+
+# 파이썬 가상환경 및 캐시
+.venv/
+__pycache__/
+*.pyc
+
+# 개발 환경 설정
+.vscode/
+desktop.ini
+
+# 실험 결과
+results/
+
+AI와_수정하기.md
