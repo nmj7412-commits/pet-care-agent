@@ -42,33 +42,78 @@ class State(TypedDict):
 
 
 class Log(AsyncCallbackHandler):
-    """모델의 설명이 아닌 실행 이벤트 기록. 모의/실제 호출은 첫 이벤트로 구분."""
-    def __init__(self, path=None):
+    """실제 실행 이벤트 기록."""
+
+    def __init__(self, path=None, compact=False):
         self.path = path
         self.events = []
         self.started = {}
+        self.compact = compact
 
     def emit(self, event, **fields):
         row = {"event": event, **fields}
         self.events.append(row)
-        print(json.dumps(row, ensure_ascii=False, default=str))
+
+        if not self.compact:
+            print(json.dumps(row, ensure_ascii=False, default=str))
+
+        elif event == "analysis":
+            print("[감정 분석]", fields.get("emotion"))
+
+        elif event == "tool_start":
+            name = fields.get("name")
+
+            if name == "get_pet":
+                print("[MCP] 반려동물 건강 기록 조회")
+
+            elif name == "list_pets":
+                print("[MCP] 반려동물 목록 조회")
+
+            elif name == "search_policy":
+                print("[RAG] 돌봄 가이드 검색")
+
+        elif event == "research":
+            print("[조사] 근거 수집 완료")
+
+        elif event == "approval":
+            print("[모의 승인]", fields.get("decision"))
+
+        elif event == "node" and fields.get("name") == "handoff":
+            print("[이관] 수의사 모의 이관")
+
+        elif event == "tool_error":
+            print("[도구 오류]", fields.get("error_type"))
+
         if self.path:
             with self.path.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
 
     async def on_tool_start(self, serialized, input_str, *, run_id, **kwargs):
         self.started[str(run_id)] = perf_counter()
-        self.emit("tool_start", call_id=str(run_id), name=(serialized or {}).get("name"), arguments=input_str)
+        self.emit(
+            "tool_start",
+            call_id=str(run_id),
+            name=(serialized or {}).get("name"),
+            arguments=input_str
+        )
 
     async def on_tool_end(self, output, *, run_id, **kwargs):
         started = self.started.pop(str(run_id), perf_counter())
         content = getattr(output, "content", output)
-        self.emit("tool_end", call_id=str(run_id), seconds=round(perf_counter()-started, 3), result=str(content))
+        self.emit(
+            "tool_end",
+            call_id=str(run_id),
+            seconds=round(perf_counter()-started, 3),
+            result=str(content)
+        )
 
     async def on_tool_error(self, error, *, run_id, **kwargs):
         self.started.pop(str(run_id), None)
-        # 오류 전체에 비밀정보가 포함될 수 있으므로 타입만 기록.
-        self.emit("tool_error", call_id=str(run_id), error_type=type(error).__name__)
+        self.emit(
+            "tool_error",
+            call_id=str(run_id),
+            error_type=type(error).__name__
+        )
 
 
 def build_graph(analyzer, investigate, writer, log):
@@ -278,7 +323,7 @@ async def run(args):
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "_" + uuid4().hex[:6]
     output = config.ROOT / "results"
     output.mkdir(exist_ok=True)
-    log = Log(output / f"{run_id}.jsonl")
+    log = Log(output / f"{run_id}.jsonl", compact=args.chat)
     message = args.message if args.message else config.CASES[case_id]
     log.emit("start", mode="real_api", run_id=run_id, case=case_id, model=config.MODEL, message=message)
     start = perf_counter()
@@ -292,6 +337,8 @@ async def run(args):
                 return  # 프로세스 종료로 상태 소멸. 영구 대기 서비스가 아님
             out = await graph.ainvoke(Command(resume=args.decision), cfg)
         log.emit("finish", status=out["status"], reply=out["reply"], seconds=round(perf_counter()-start, 3))
+        if args.chat:
+            print("\nAI 에이전트:", out["reply"])
 
 
 if __name__ == "__main__":
@@ -299,4 +346,26 @@ if __name__ == "__main__":
     parser.add_argument("--case", choices=list(config.CASES), default="neutral")
     parser.add_argument("--message", help="가상 사용자 문장 직접 입력")
     parser.add_argument("--decision", choices=["approve", "reject", "pause"], default="approve")
-    asyncio.run(run(parser.parse_args()))
+    parser.add_argument("--chat", action="store_true", help="대화형 실행 모드")
+    args = parser.parse_args()
+
+    if args.chat:
+        print("=== 반려동물 맞춤형 돌봄 안내 에이전트 ===")
+        print("종료하려면 exit를 입력하세요.")
+
+        while True:
+            message = input("\n보호자: ").strip()
+
+            if message.lower() == "exit":
+                print("프로그램을 종료합니다.")
+                break
+
+            if not message:
+                continue
+
+            args.message = message
+            args.case = "chat"
+            asyncio.run(run(args))
+
+    else:
+        asyncio.run(run(args))
